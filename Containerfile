@@ -5,6 +5,7 @@ FROM ${BASE_IMAGE} AS builder
 ARG QEMU_REV
 ARG VIRGL_REV
 ARG DXVK_REV
+ARG VKD3D_REV
 
 RUN dnf install -y --setopt=install_weak_deps=False --setopt=tsflags=nodocs \
       gcc gcc-c++ make git meson ninja-build pkgconf-pkg-config python3 python3-pyyaml glslang \
@@ -30,6 +31,18 @@ RUN git clone --filter=blob:none https://github.com/osy/dxvk.git /src/dxvk \
          -Dnative_headless=true \
     && meson compile -C /build/dxvk \
     && meson install -C /build/dxvk
+
+# vkd3d-proton: D3D12 host backend for the Neptune render server (native Linux build).
+RUN dnf install -y --setopt=install_weak_deps=False --setopt=tsflags=nodocs wine-devel \
+    && dnf clean all \
+    && git clone --filter=blob:none https://github.com/osy/vkd3d-proton.git /src/vkd3d-proton \
+    && git -C /src/vkd3d-proton checkout "$VKD3D_REV" \
+    && git -C /src/vkd3d-proton submodule update --init --recursive \
+    && if ls /patches/vkd3d_proton/*.patch >/dev/null 2>&1; then git -C /src/vkd3d-proton apply /patches/vkd3d_proton/*.patch; fi \
+    && LDFLAGS='-Wl,-rpath,$ORIGIN' meson setup /build/vkd3d-proton /src/vkd3d-proton \
+         --buildtype=release --prefix=/opt/rt --libdir=lib \
+    && meson compile -C /build/vkd3d-proton \
+    && meson install -C /build/vkd3d-proton
 
 # virglrenderer: Venus + Neptune render server.
 RUN git clone --filter=blob:none https://github.com/utmapp/virglrenderer.git /src/virglrenderer \
@@ -79,6 +92,7 @@ ENV PATH=/opt/rt/bin:$PATH \
     LD_LIBRARY_PATH=/opt/rt/lib \
     NPT_D3D11_LIBRARY_PATH=/opt/rt/lib/libdxvk_d3d11.so \
     NPT_DXGI_LIBRARY_PATH=/opt/rt/lib/libdxvk_dxgi.so \
+    NPT_D3D12_LIBRARY_PATH=/opt/rt/lib/libvkd3d-proton-d3d12.so \
     DXVK_WSI_DRIVER=Headless
 
 ENTRYPOINT ["rt"]

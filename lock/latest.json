@@ -21,6 +21,12 @@
       "branch": "master",
       "rev": "389d26b360b0080f4ffe816779960745434aef6a",
       "patches": "patches/dxvk"
+    },
+    "vkd3d_proton": {
+      "repo": "https://github.com/osy/vkd3d-proton",
+      "branch": "neptune",
+      "rev": "a8b7cd423d85ff2759a395fd12aae9f0bf123dcc",
+      "patches": "patches/vkd3d_proton"
     }
   },
   "guest_tools": {

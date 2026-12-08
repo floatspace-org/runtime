@@ -18,6 +18,7 @@ vals = {
     "QEMU_REV": d["components"]["qemu"]["rev"],
     "VIRGL_REV": d["components"]["virglrenderer"]["rev"],
     "DXVK_REV": d["components"]["dxvk"]["rev"],
+    "VKD3D_REV": d["components"]["vkd3d_proton"]["rev"],
 }
 for key, val in vals.items():
     print(f"{key}={shlex.quote(val)}")
@@ -30,6 +31,7 @@ exec podman build -f "$root/Containerfile" -t "$LOCAL_IMAGE:$VER-$lock" \
 	--build-arg "QEMU_REV=$QEMU_REV" \
 	--build-arg "VIRGL_REV=$VIRGL_REV" \
 	--build-arg "DXVK_REV=$DXVK_REV" \
+	--build-arg "VKD3D_REV=$VKD3D_REV" \
 	--build-arg "APP=$APP" \
 	--build-arg "GH_ORG=$GH_ORG" \
 	--build-arg "VERSION=$VER" \
