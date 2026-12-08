@@ -249,6 +249,10 @@ def run(vm):
     validate(spec)
     run_dir = RUN
     os.environ.setdefault("XDG_CACHE_HOME", "/vm/cache")
+    os.environ.setdefault("VKD3D_SHADER_CACHE_PATH", "/vm/cache/vkd3d")
+    # Guest-shared (dmabuf) images cannot be relocated; defrag only spams errors and stalls.
+    os.environ.setdefault("DXVK_CONFIG", "dxvk.enableMemoryDefrag = False")
+    os.makedirs("/vm/cache/vkd3d", exist_ok=True)
     os.makedirs(run_dir, exist_ok=True)
     os.makedirs("/vm/logs", exist_ok=True)
     secure = bool((spec.get("firmware") or {}).get("secure_boot"))
