@@ -1,0 +1,28 @@
+#!/usr/bin/env python3
+"""Refresh lock/<name>.json (default: latest) to upstream branch heads and the newest guest tools."""
+import json, subprocess, sys, urllib.request
+from pathlib import Path
+
+lock = Path(__file__).resolve().parent.parent / "lock" / f"{sys.argv[1] if len(sys.argv) > 1 else 'latest'}.json"
+data = json.loads(lock.read_text())
+
+for name, comp in data["components"].items():
+    out = subprocess.run(["git", "ls-remote", comp["repo"], f"refs/heads/{comp['branch']}"],
+                         check=True, capture_output=True, text=True).stdout.split()
+    if not out:
+        sys.exit(f"{name}: branch {comp['branch']} not found")
+    comp["rev"] = out[0]
+
+with urllib.request.urlopen(f"https://api.github.com/repos/{data['guest_tools']['release_repo']}/releases/latest") as r:
+    release = json.load(r)
+iso = next(a for a in release["assets"] if a["name"].startswith("utm-guest-tools-") and a["name"].endswith(".iso"))
+data["guest_tools"].update(version=iso["name"][len("utm-guest-tools-"):-len(".iso")],
+                           url=iso["browser_download_url"], sha256=iso["digest"].removeprefix("sha256:"))
+
+base = data["base_image"].split("@")[0]
+digest = subprocess.run(["skopeo", "inspect", "--format", "{{.Digest}}", f"docker://{base}:45"],
+                        check=True, capture_output=True, text=True).stdout.strip()
+data["base_image"] = f"{base}@{digest}"
+
+lock.write_text(json.dumps(data, indent=2) + "\n")
+print(json.dumps({k: c["rev"][:12] for k, c in data["components"].items()} | {"guest_tools": data["guest_tools"]["version"]}))

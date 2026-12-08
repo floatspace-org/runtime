@@ -1,0 +1,35 @@
+{
+  "lock": 1,
+  "name": "latest",
+  "runtime_version": "0.1.0",
+  "base_image": "registry.fedoraproject.org/fedora@sha256:e47224dc2e5474e008d24ee460bd85cc94ff0c1d746504b9e55fa5de5c34767b",
+  "components": {
+    "qemu": {
+      "repo": "https://github.com/utmapp/qemu",
+      "branch": "utm-edition",
+      "rev": "8ab298bc52158e52bbaf91b7f91b75d46d7384c9",
+      "patches": "patches/qemu"
+    },
+    "virglrenderer": {
+      "repo": "https://github.com/utmapp/virglrenderer",
+      "branch": "macos-next",
+      "rev": "dd0652b13e589c4c124ea79123a3adcd85173f4f",
+      "patches": "patches/virglrenderer"
+    },
+    "dxvk": {
+      "repo": "https://github.com/osy/dxvk",
+      "branch": "master",
+      "rev": "389d26b360b0080f4ffe816779960745434aef6a",
+      "patches": "patches/dxvk"
+    }
+  },
+  "guest_tools": {
+    "release_repo": "utmapp/viogpu-wddm",
+    "version": "0.1.276",
+    "url": "https://github.com/utmapp/viogpu-wddm/releases/download/v0.6/utm-guest-tools-0.1.276.iso",
+    "sha256": "3acf5b779f8bffd2e6e783bb6c7a33eca359b9eb264c8480412192d2184c817f"
+  },
+  "arch": [
+    "x86_64"
+  ]
+}
