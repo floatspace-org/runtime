@@ -14,19 +14,32 @@ os.environ.setdefault("GSK_RENDERER", "gl")
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Mks", "1")
-from gi.repository import Gio, Gtk, Mks  # noqa: E402
+from gi.repository import GLib, Gio, Gtk, Mks  # noqa: E402
 
 flags = (Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT
          | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION)
 
 
+def probe(widget):
+    if type(widget).__name__ == "MksDisplayPicture":
+        p = widget.props.paintable
+        print("probe:", p and (p.get_intrinsic_width(), p.get_intrinsic_height()), flush=True)
+    child = widget.get_first_child()
+    while child:
+        probe(child)
+        child = child.get_next_sibling()
+
+
 def activate(app):
     conn = Gio.DBusConnection.new_for_address_sync(f"unix:path={sys.argv[1]}/dbus.sock", flags)
     session = Mks.Session.new_for_connection_sync(conn)
-    display = Mks.Display(screen=session.ref_screen(), auto_resize=True)
+    delay = os.environ.get("MKS_VIEW_PROBE")  # N: print the guest image size after N s (0x0 = black)
+    display = Mks.Display(screen=session.ref_screen(), auto_resize=not delay)
     window = Gtk.ApplicationWindow(application=app, title="winfloat", child=display,
                                    default_width=1600, default_height=900)
     window.present()
+    if delay:
+        GLib.timeout_add_seconds(int(delay), probe, display)
 
 
 app = Gtk.Application(application_id="io.github.winfloat.MksView",

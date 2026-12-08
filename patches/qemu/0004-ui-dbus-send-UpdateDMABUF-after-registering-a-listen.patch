@@ -1,0 +1,37 @@
+From 937289d67a82c08a303f1cabfce367fb5486b640 Mon Sep 17 00:00:00 2001
+From: winfloat contributors <noreply@winfloat.invalid>
+Date: Tue, 8 Dec 2026 22:18:01 +0100
+Subject: [PATCH] ui/dbus: send UpdateDMABUF after registering a listener
+
+libmks only imports a dmabuf scanout when UpdateDMABUF arrives. A listener
+that attaches while the guest is idle received ScanoutDMABUF but no update,
+so it stayed black until the guest's next frame.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01A7tdbXPW25NGqCRehrc464
+---
+ ui/dbus-listener.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/ui/dbus-listener.c b/ui/dbus-listener.c
+index 0d44aa49fc..ffc7d1ea4d 100644
+--- a/ui/dbus-listener.c
++++ b/ui/dbus-listener.c
+@@ -1174,6 +1174,14 @@ dbus_display_listener_new(const char *bus_name,
+     ddl->dcl.con = con;
+     trace_dbus_listener_register(ddl->bus_name);
+     register_displaychangelistener(&ddl->dcl);
++#ifdef CONFIG_OPENGL
++    if (display_opengl && ddl->ds) {
++        /* Clients (libmks) only import the scanout on UpdateDMABUF; an idle
++         * guest would leave a late-attaching client black until its next frame. */
++        dbus_call_update_gl(&ddl->dcl, 0, 0,
++                            surface_width(ddl->ds), surface_height(ddl->ds));
++    }
++#endif
+ 
+     return ddl;
+ }
+-- 
+2.56.1
+

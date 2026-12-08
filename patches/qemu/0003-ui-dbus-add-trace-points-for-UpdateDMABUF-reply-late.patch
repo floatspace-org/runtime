@@ -1,0 +1,86 @@
+From 495c65bceef9d618f13226a6cabc16448b04b938 Mon Sep 17 00:00:00 2001
+From: winfloat contributors <noreply@winfloat.invalid>
+Date: Tue, 8 Dec 2026 21:55:24 +0100
+Subject: [PATCH] ui/dbus: add trace points for UpdateDMABUF reply latency and
+ scanouts
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01A7tdbXPW25NGqCRehrc464
+---
+ ui/dbus-listener.c | 10 ++++++++++
+ ui/trace-events    |  3 +++
+ 2 files changed, 13 insertions(+)
+
+diff --git a/ui/dbus-listener.c b/ui/dbus-listener.c
+index f5dabaeb85..0d44aa49fc 100644
+--- a/ui/dbus-listener.c
++++ b/ui/dbus-listener.c
+@@ -90,6 +90,7 @@ struct _DBusDisplayListener {
+     guint dbus_filter;
+     guint32 display_serial_to_discard;
+     guint32 cursor_serial_to_discard;
++    int64_t update_gl_sent_us;
+ };
+ 
+ G_DEFINE_TYPE(DBusDisplayListener, dbus_display_listener, G_TYPE_OBJECT)
+@@ -228,6 +229,8 @@ static void dbus_update_gl_cb(GObject *source_object,
+     d3d_texture2d_acquire0(ddl->d3d_texture, &error_warn);
+ #endif
+ 
++    trace_dbus_update_gl_reply(success,
++        qemu_clock_get_us(QEMU_CLOCK_REALTIME) - ddl->update_gl_sent_us);
+     if (!success) {
+         error_report("Failed to call update: %s", err->message);
+     }
+@@ -245,6 +248,9 @@ static void dbus_call_update_gl(DisplayChangeListener *dcl,
+ #endif
+ 
+     trace_dbus_update_gl(x, y, w, h);
++#if defined(CONFIG_GBM) || defined(WIN32)
++    ddl->update_gl_sent_us = qemu_clock_get_us(QEMU_CLOCK_REALTIME);
++#endif
+ 
+     glFlush();
+ #ifdef CONFIG_GBM
+@@ -315,6 +321,7 @@ static void dbus_scanout_dmabuf(DisplayChangeListener *dcl,
+     modifier = qemu_dmabuf_get_modifier(dmabuf);
+     y0_top = qemu_dmabuf_get_y0_top(dmabuf);
+ 
++    trace_dbus_scanout("dmabuf", width, height, fourcc, modifier);
+     /* FIXME: add missing x/y/w/h support */
+     qemu_dbus_display1_listener_call_scanout_dmabuf(
+         ddl->proxy, g_variant_new_handle(0),
+@@ -723,6 +730,8 @@ static void ddl_scanout(DBusDisplayListener *ddl)
+         (GDestroyNotify)pixman_image_unref, pixman_image_ref(ddl->ds->image));
+ 
+     ddl_discard_display_messages(ddl);
++    trace_dbus_scanout("2d", surface_width(ddl->ds), surface_height(ddl->ds),
++                       surface_format(ddl->ds), 0);
+ 
+     qemu_dbus_display1_listener_call_scanout(
+         ddl->proxy, surface_width(ddl->ds), surface_height(ddl->ds),
+@@ -1163,6 +1172,7 @@ dbus_display_listener_new(const char *bus_name,
+     con = qemu_console_lookup_by_index(dbus_display_console_get_index(console));
+     assert(con);
+     ddl->dcl.con = con;
++    trace_dbus_listener_register(ddl->bus_name);
+     register_displaychangelistener(&ddl->dcl);
+ 
+     return ddl;
+diff --git a/ui/trace-events b/ui/trace-events
+index 3da0d5e280..d84cc2b6fe 100644
+--- a/ui/trace-events
++++ b/ui/trace-events
+@@ -165,6 +165,9 @@ dbus_clipboard_register(const char *bus_name) "peer %s"
+ dbus_clipboard_unregister(const char *bus_name) "peer %s"
+ dbus_scanout_texture(uint32_t tex_id, bool backing_y_0_top, uint32_t backing_width, uint32_t backing_height, uint32_t x, uint32_t y, uint32_t w, uint32_t h) "tex_id:%u y0top:%d back:%ux%u %u+%u-%ux%u"
+ dbus_gl_gfx_switch(void *p) "surf: %p"
++dbus_update_gl_reply(bool ok, int64_t us) "ok=%d reply after %" PRId64 " us"
++dbus_scanout(const char *kind, uint32_t w, uint32_t h, uint32_t fmt, uint64_t modifier) "%s %ux%u fmt=0x%x mod=0x%" PRIx64
++dbus_listener_register(const char *bus_name) "peer %s"
+ dbus_filter(unsigned int serial, unsigned int filter) "serial=%u (<= %u)"
+ dbus_can_share_map(bool share) "can_share_map: %d"
+ 
+-- 
+2.56.1
+
