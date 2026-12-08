@@ -20,6 +20,8 @@ FIRMWARE = "/usr/share/edk2/ovmf"
 VARS = "/vm/firmware/OVMF_VARS.fd"
 QEMU_LOG = "/vm/logs/qemu.log"
 INTERFACE = 1
+HYPERV = ("hv-relaxed,hv-vapic,hv-spinlocks=0x1fff,hv-vpindex,hv-runtime,hv-synic,hv-stimer,"
+          "hv-stimer-direct,hv-time,hv-frequencies,hv-tlbflush,hv-ipi,hv-reset")
 
 
 class Fail(Exception):
@@ -141,7 +143,9 @@ def qemu_args(spec: dict, run_dir: str) -> list[str]:
     secure = bool((spec.get("firmware") or {}).get("secure_boot"))
     code = "OVMF_CODE.secboot.fd" if secure else "OVMF_CODE.fd"
     args = [
-        QEMU, "-machine", "q35,accel=kvm", "-cpu", "host",
+        # Hyper-V enlightenments + Windows-friendly timers (as libvirt/virt-manager use for Windows).
+        QEMU, "-machine", "q35,accel=kvm,hpet=off", "-cpu", "host," + HYPERV,
+        "-rtc", "base=localtime,driftfix=slew", "-global", "kvm-pit.lost_tick_policy=discard",
         "-smp", str(spec["cpus"]), "-m", str(spec["memory_mib"]),
         "-name", str(spec.get("name", "vm")).replace(",", ",,"),
         "-qmp", f"unix:{run_dir}/qmp.sock,server=on,wait=off",
