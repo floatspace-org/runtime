@@ -1,0 +1,6 @@
+; Let confined containers use /dev/udmabuf when it is explicitly passed with --device.
+; Neptune's render server shares guest buffers as dmabufs via udmabuf. Equivalent in
+; scope to Fedora's container_use_dri_devices boolean; the device cgroup still blocks
+; every container that was not given the device.
+; Install:  sudo semodule -i winfloat_udmabuf.cil      Remove: sudo semodule -r winfloat_udmabuf
+(allow container_t dma_device_t (chr_file (getattr open read write ioctl map)))
