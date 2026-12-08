@@ -1,0 +1,337 @@
+#!/usr/bin/env python3
+"""Winfloat in-container launcher (runtime interface v1)."""
+import argparse
+import glob
+import json
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import time
+
+PREFIX = "/opt/rt"
+QEMU = f"{PREFIX}/bin/qemu-system-x86_64"
+QEMU_IMG = f"{PREFIX}/bin/qemu-img"
+RUN = os.environ.get("RT_RUN_DIR", "/run/rt")
+LOCK = f"{PREFIX}/lock.json"
+FIRMWARE = "/usr/share/edk2/ovmf"
+VARS = "/vm/firmware/OVMF_VARS.fd"
+QEMU_LOG = "/vm/logs/qemu.log"
+INTERFACE = 1
+
+
+class Fail(Exception):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise Fail("usage", message)
+
+
+def output(command):
+    result = subprocess.run(command, capture_output=True, text=True)
+    if result.returncode:
+        raise Fail("command_failed", (result.stderr or result.stdout).strip() or f"exit {result.returncode}")
+    return result.stdout
+
+
+def version():
+    with open(LOCK, encoding="utf-8") as handle:
+        lock = json.load(handle)
+    qemu = output([QEMU, "--version"]).splitlines()[0]
+    return {"ok": True, "interface": INTERFACE, **lock, "qemu": qemu}
+
+
+def capabilities():
+    return {"ok": True, "interface": INTERFACE, "graphics": ["neptune", "basic"],
+            "tpm": True, "secure_boot": True, "disk_bus": ["nvme", "virtio"],
+            "network": ["user"]}
+
+
+def vulkan_devices():
+    binary = shutil.which("vulkaninfo")
+    if not binary:
+        return {"ok": False, "devices": [], "error": "vulkaninfo not found"}
+    try:
+        result = subprocess.run([binary, "--summary"], capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError) as error:
+        return {"ok": False, "devices": [], "error": str(error)}
+    devices, current = [], None
+    for line in result.stdout.splitlines():
+        line = line.strip()
+        if line.startswith("GPU") and line.endswith(":"):
+            current = {}
+            devices.append(current)
+        elif current is not None and "=" in line:
+            key, value = line.split("=", 1)
+            if key.strip() in ("deviceName", "driverName"):
+                current[key.strip()] = value.strip()
+    report = {"ok": result.returncode == 0 and bool(devices), "devices": devices}
+    if result.returncode != 0 and not devices:
+        report["error"] = result.stderr.strip()[-500:] or "vulkaninfo failed"
+    return report
+
+
+def check():
+    kvm = {"path": "/dev/kvm", "rw": os.access("/dev/kvm", os.R_OK | os.W_OK)}
+    nodes = [{"path": path, "rw": os.access(path, os.R_OK | os.W_OK)}
+             for path in sorted(glob.glob("/dev/dri/renderD*"))]
+    return {"ok": True, "kvm": kvm, "render_nodes": nodes,
+            "udmabuf": os.path.exists("/dev/udmabuf"), "vulkan": vulkan_devices()}
+
+
+def disk_info(path):
+    return {"ok": True, **json.loads(output([QEMU_IMG, "info", "--output=json", path]))}
+
+
+def disk_create(path, size):
+    output([QEMU_IMG, "create", "-f", "qcow2", path, size])
+    return disk_info(path)
+
+
+def _path(value):
+    path = os.path.normpath(value) if isinstance(value, str) else ""
+    if not os.path.isabs(path) or not (path.startswith("/vm/") or path.startswith("/media/")):
+        raise Fail("invalid_spec", f"path not under /vm or /media: {value!r}")
+    return path
+
+
+def validate(spec):
+    if not isinstance(spec, dict) or spec.get("schema") != 1:
+        raise Fail("invalid_spec", "schema must be 1")
+    if type(spec.get("cpus")) is not int or not 1 <= spec["cpus"] <= 256:
+        raise Fail("invalid_spec", "cpus must be an integer in 1..256")
+    if type(spec.get("memory_mib")) is not int or spec["memory_mib"] < 1024:
+        raise Fail("invalid_spec", "memory_mib must be an integer >= 1024")
+    for disk in spec.get("disks") or []:
+        _path(disk.get("path"))
+        if disk.get("bus", "nvme") not in ("nvme", "virtio"):
+            raise Fail("invalid_spec", f"unsupported disk bus: {disk.get('bus')!r}")
+    for cdrom in spec.get("cdroms") or []:
+        _path(cdrom.get("path"))
+    graphics = spec.get("graphics") or {}
+    mode = graphics.get("mode", "basic")
+    if mode not in ("basic", "neptune"):
+        raise Fail("invalid_spec", f"unsupported graphics mode: {mode!r}")
+    if mode == "neptune":
+        hostmem = graphics.get("hostmem_mib", 4096)
+        if type(hostmem) is not int or hostmem <= 0:
+            raise Fail("invalid_spec", "hostmem_mib must be a positive integer")
+        node = graphics.get("render_node", "/dev/dri/renderD128")
+        if not isinstance(node, str) or not node.startswith("/dev/dri/"):
+            raise Fail("invalid_spec", f"invalid render_node: {node!r}")
+    if (spec.get("network") or {}).get("mode", "user") != "user":
+        raise Fail("invalid_spec", "network.mode must be user")
+    extra = spec.get("extra_args") or []
+    if not isinstance(extra, list) or any(not isinstance(arg, str) for arg in extra):
+        raise Fail("invalid_spec", "extra_args must be a list of strings")
+
+
+def qemu_args(spec: dict, run_dir: str) -> list[str]:
+    validate(spec)
+    secure = bool((spec.get("firmware") or {}).get("secure_boot"))
+    code = "OVMF_CODE.secboot.fd" if secure else "OVMF_CODE.fd"
+    args = [
+        QEMU, "-machine", "q35,accel=kvm", "-cpu", "host",
+        "-smp", str(spec["cpus"]), "-m", str(spec["memory_mib"]),
+        "-name", str(spec.get("name", "vm")).replace(",", ",,"),
+        "-qmp", f"unix:{run_dir}/qmp.sock,server=on,wait=off",
+        "-monitor", "none",
+        "-drive", f"if=pflash,format=raw,readonly=on,file={FIRMWARE}/{code}",
+        "-drive", f"if=pflash,format=raw,file={VARS}",
+    ]
+    if spec.get("tpm"):
+        args += ["-chardev", f"socket,id=chrtpm,path={run_dir}/swtpm.sock",
+                 "-tpmdev", "emulator,id=tpm0,chardev=chrtpm",
+                 "-device", "tpm-tis,tpmdev=tpm0"]
+    for index, disk in enumerate(spec.get("disks") or []):
+        args += ["-drive", f"if=none,id=disk{index},file={_path(disk['path'])},"
+                           "format=qcow2,discard=unmap"]
+        if disk.get("bus", "nvme") == "nvme":
+            args += ["-device", f"nvme,drive=disk{index},serial=rt{index}"]
+        else:
+            args += ["-device", f"virtio-blk-pci,drive=disk{index},serial=rt{index}"]
+    for index, cdrom in enumerate(spec.get("cdroms") or []):
+        args += ["-drive", f"if=none,id=cd{index},file={_path(cdrom['path'])},"
+                           "format=raw,media=cdrom"]
+        device = f"ide-cd,drive=cd{index}"
+        if cdrom.get("boot"):
+            device += ",bootindex=1"
+        args += ["-device", device]
+    graphics = spec.get("graphics") or {}
+    if graphics.get("mode", "basic") == "neptune":
+        args += ["-device", "virtio-vga-gl,blob=true,venus=on,neptune=true,"
+                             f"hostmem={graphics.get('hostmem_mib', 4096)}M,event_idx=on",
+                 "-display", f"egl-headless,rendernode={graphics.get('render_node', '/dev/dri/renderD128')}"]
+    else:
+        args += ["-device", "virtio-vga", "-display", "none"]
+    args += ["-spice", f"unix=on,addr={run_dir}/spice.sock,gl=off,disable-ticketing=on",
+             "-device", "qemu-xhci", "-device", "usb-kbd", "-device", "usb-tablet"]
+    network = spec.get("network") or {}
+    args += ["-netdev", "user,id=net0",
+             "-device", f"{network.get('model', 'e1000e')},netdev=net0"]
+    return args + (spec.get("extra_args") or [])
+
+
+def load_spec(path):
+    with open(path, encoding="utf-8") as handle:
+        return json.load(handle)
+
+
+def qmp_powerdown(path):
+    deadline = time.time() + 10
+    while True:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            sock.settimeout(5)
+            sock.connect(path)
+            break
+        except OSError:
+            sock.close()
+            if time.time() > deadline:
+                return
+            time.sleep(0.1)
+    try:
+        stream = sock.makefile("rwb")
+        stream.readline()
+        for command in ({"execute": "qmp_capabilities"}, {"execute": "system_powerdown"}):
+            stream.write(json.dumps(command).encode() + b"\n")
+            stream.flush()
+            stream.readline()
+    except OSError:
+        pass
+    finally:
+        sock.close()
+
+
+def stop_process(process):
+    if process is None or process.poll() is not None:
+        return
+    process.terminate()
+    try:
+        process.wait(5)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+
+
+def wait_socket(path, process, timeout=10):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if os.path.exists(path):
+            return
+        if process.poll() is not None:
+            break
+        time.sleep(0.05)
+    raise Fail("tpm", "swtpm failed to create its socket")
+
+
+def run(vm):
+    spec = load_spec(vm)
+    validate(spec)
+    run_dir = RUN
+    os.makedirs(run_dir, exist_ok=True)
+    os.makedirs("/vm/logs", exist_ok=True)
+    secure = bool((spec.get("firmware") or {}).get("secure_boot"))
+    if not os.path.exists(VARS):
+        os.makedirs(os.path.dirname(VARS), exist_ok=True)
+        template = f"{FIRMWARE}/OVMF_VARS.secboot.fd" if secure else f"{FIRMWARE}/OVMF_VARS.fd"
+        shutil.copyfile(template, VARS)
+    qmp_sock, spice_sock, swtpm_sock = (f"{run_dir}/{name}.sock" for name in ("qmp", "spice", "swtpm"))
+    for path in (qmp_sock, spice_sock, swtpm_sock):
+        if os.path.exists(path):
+            os.unlink(path)
+    tpm = None
+    try:
+        if spec.get("tpm"):
+            os.makedirs("/vm/tpm", exist_ok=True)
+            with open("/vm/logs/swtpm.log", "ab") as log:
+                tpm = subprocess.Popen(
+                    ["/usr/bin/swtpm", "socket", "--tpm2",
+                     "--tpmstate", "dir=/vm/tpm",
+                     "--ctrl", f"type=unixio,path={swtpm_sock}",
+                     "--flags", "not-need-init,startup-clear"],
+                    stdout=log, stderr=subprocess.STDOUT)
+            wait_socket(swtpm_sock, tpm)
+        with open(QEMU_LOG, "ab") as log:
+            process = subprocess.Popen(qemu_args(spec, run_dir), stdout=log, stderr=subprocess.STDOUT)
+        stop = []
+
+        def on_signal(signum, frame):
+            if not stop:
+                stop.append(signum)
+
+        signal.signal(signal.SIGTERM, on_signal)
+        signal.signal(signal.SIGINT, on_signal)
+        deadline = None
+        while process.poll() is None:
+            if stop and deadline is None:
+                qmp_powerdown(qmp_sock)
+                deadline = time.time() + 90
+            elif deadline is not None and time.time() >= deadline:
+                stop_process(process)
+                break
+            time.sleep(0.2)
+        code = process.wait()
+        return {"ok": True, "exit_status": code}, (code if code >= 0 else 128 - code)
+    finally:
+        stop_process(tpm)
+
+
+def diag():
+    result = {"ok": True, "version": version(), "check": check()}
+    if os.path.isfile(QEMU_LOG):
+        with open(QEMU_LOG, errors="replace") as handle:
+            result["qemu_log"] = handle.read().splitlines()[-50:]
+    return result
+
+
+def build_parser():
+    parser = Parser(prog="rt", description="Winfloat runtime launcher")
+    commands = parser.add_subparsers(dest="cmd", required=True)
+    commands.add_parser("version")
+    commands.add_parser("capabilities")
+    commands.add_parser("check")
+    disk = commands.add_parser("disk").add_subparsers(dest="disk_cmd", required=True)
+    create = disk.add_parser("create")
+    create.add_argument("--path", required=True)
+    create.add_argument("--size", required=True)
+    disk.add_parser("info").add_argument("--path", required=True)
+    commands.add_parser("run").add_argument("--vm", required=True)
+    commands.add_parser("diag")
+    return parser
+
+
+def main(argv=None):
+    try:
+        args = build_parser().parse_args(argv)
+        if args.cmd == "version":
+            result, code = version(), 0
+        elif args.cmd == "capabilities":
+            result, code = capabilities(), 0
+        elif args.cmd == "check":
+            result, code = check(), 0
+        elif args.cmd == "disk":
+            result = disk_create(args.path, args.size) if args.disk_cmd == "create" else disk_info(args.path)
+            code = 0
+        elif args.cmd == "run":
+            result, code = run(args.vm)
+        else:
+            result, code = diag(), 0
+    except Fail as error:
+        result, code = {"ok": False, "error": {"code": error.code, "message": str(error)}}, 1
+    except OSError as error:
+        result, code = {"ok": False, "error": {"code": "io_error", "message": str(error)}}, 1
+    except Exception as error:
+        result, code = {"ok": False, "error": {"code": "error", "message": str(error)}}, 1
+    print(json.dumps(result))
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

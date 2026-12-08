@@ -73,9 +73,13 @@ RUN dnf install -y --setopt=install_weak_deps=False --setopt=tsflags=nodocs \
 COPY --from=builder /opt/rt /opt/rt
 ARG LOCK=latest
 COPY lock/${LOCK}.json /opt/rt/lock.json
+COPY rt/rt /opt/rt/bin/rt
 
 ENV PATH=/opt/rt/bin:$PATH \
     LD_LIBRARY_PATH=/opt/rt/lib \
     NPT_D3D11_LIBRARY_PATH=/opt/rt/lib/libdxvk_d3d11.so \
     NPT_DXGI_LIBRARY_PATH=/opt/rt/lib/libdxvk_dxgi.so \
     DXVK_WSI_DRIVER=Headless
+
+ENTRYPOINT ["rt"]
+CMD ["version"]
