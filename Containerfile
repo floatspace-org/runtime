@@ -80,7 +80,7 @@ RUN dnf install -y --setopt=install_weak_deps=False --setopt=tsflags=nodocs \
       glib2 pixman zlib-ng-compat spice-server libslirp libseccomp libcap-ng \
       libaio liburing libdrm libepoxy mesa-libgbm mesa-libEGL gnutls libusb1 \
       libjpeg-turbo libpng libatomic \
-      edk2-ovmf swtpm swtpm-tools mesa-vulkan-drivers vulkan-loader vulkan-tools python3 \
+      edk2-ovmf swtpm swtpm-tools mesa-vulkan-drivers vulkan-loader vulkan-tools python3 dbus-daemon \
     && dnf clean all
 
 COPY --from=builder /opt/rt /opt/rt

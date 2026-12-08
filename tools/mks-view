@@ -1,0 +1,35 @@
+#!/usr/bin/env python3
+"""Minimal libmks viewer for a runtime started with display type "dbus".
+
+Usage: mks-view <run-dir>   (the host directory mounted at /run/rt; uses its dbus.sock)
+Needs host packages: python3-gobject, gtk4, libmks.
+"""
+import os
+import sys
+
+import gi
+
+# libmks imports guest dmabufs through EGL; GTK's Vulkan renderer provides no EGL context.
+os.environ.setdefault("GSK_RENDERER", "gl")
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Mks", "1")
+from gi.repository import Gio, Gtk, Mks  # noqa: E402
+
+flags = (Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT
+         | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION)
+
+
+def activate(app):
+    conn = Gio.DBusConnection.new_for_address_sync(f"unix:path={sys.argv[1]}/dbus.sock", flags)
+    session = Mks.Session.new_for_connection_sync(conn)
+    display = Mks.Display(screen=session.ref_screen(), auto_resize=True)
+    window = Gtk.ApplicationWindow(application=app, title="winfloat", child=display,
+                                   default_width=1600, default_height=900)
+    window.present()
+
+
+app = Gtk.Application(application_id="io.github.winfloat.MksView",
+                      flags=Gio.ApplicationFlags.NON_UNIQUE)
+app.connect("activate", activate)
+app.run([sys.argv[0]])

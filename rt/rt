@@ -182,11 +182,17 @@ def qemu_args(spec: dict, run_dir: str) -> list[str]:
     else:
         args += ["-device", f"virtio-vga,{edid}"]
         gl = "gl=off"
-    # Local unix socket: compression and lossy video streaming only add latency and CPU.
-    args += ["-display", "none",
-             "-spice", f"unix=on,addr={run_dir}/spice.sock,{gl},disable-ticketing=on,"
-                       "image-compression=off,streaming-video=off,playback-compression=off",
-             "-device", "virtio-serial-pci", "-chardev", "spicevmc,id=vdagent,name=vdagent",
+    dbus = (spec.get("display") or {}).get("type") == "dbus"
+    if dbus:
+        # QEMU D-Bus display on a private bus started by `rt run`; clients use libmks.
+        args += ["-display", f"dbus,addr=unix:path={run_dir}/dbus.sock,{gl}"]
+    else:
+        # Local unix socket: compression and lossy video streaming only add latency and CPU.
+        args += ["-display", "none",
+                 "-spice", f"unix=on,addr={run_dir}/spice.sock,{gl},disable-ticketing=on,"
+                           "image-compression=off,streaming-video=off,playback-compression=off"]
+    agent = "qemu-vdagent,id=vdagent,name=vdagent,clipboard=on" if dbus else "spicevmc,id=vdagent,name=vdagent"
+    args += ["-device", "virtio-serial-pci", "-chardev", agent,
              "-device", "virtserialport,chardev=vdagent,name=com.redhat.spice.0",
              "-device", "qemu-xhci", "-device", "usb-kbd", "-device", "usb-tablet"]
     network = spec.get("network") or {}
@@ -245,7 +251,7 @@ def wait_socket(path, process, timeout=10):
         if process.poll() is not None:
             break
         time.sleep(0.05)
-    raise Fail("tpm", "swtpm failed to create its socket")
+    raise Fail("socket", f"{path} was not created")
 
 
 def performance_cpus():
@@ -280,11 +286,12 @@ def run(vm):
         os.makedirs(os.path.dirname(VARS), exist_ok=True)
         template = f"{FIRMWARE}/OVMF_VARS.secboot.fd" if secure else f"{FIRMWARE}/OVMF_VARS.fd"
         shutil.copyfile(template, VARS)
-    qmp_sock, spice_sock, swtpm_sock = (f"{run_dir}/{name}.sock" for name in ("qmp", "spice", "swtpm"))
-    for path in (qmp_sock, spice_sock, swtpm_sock):
+    qmp_sock = f"{run_dir}/qmp.sock"
+    swtpm_sock = f"{run_dir}/swtpm.sock"
+    for path in glob.glob(f"{run_dir}/*.sock"):
         if os.path.exists(path):
             os.unlink(path)
-    tpm = None
+    tpm = bus = None
     try:
         if spec.get("tpm"):
             os.makedirs("/vm/tpm", exist_ok=True)
@@ -296,6 +303,10 @@ def run(vm):
                      "--flags", "not-need-init,startup-clear"],
                     stdout=log, stderr=subprocess.STDOUT)
             wait_socket(swtpm_sock, tpm)
+        if (spec.get("display") or {}).get("type") == "dbus":
+            bus = subprocess.Popen(["dbus-daemon", "--session", "--nofork", "--nopidfile",
+                                    f"--address=unix:path={run_dir}/dbus.sock"])
+            wait_socket(f"{run_dir}/dbus.sock", bus)
         with open(QEMU_LOG, "ab") as log:
             process = subprocess.Popen(qemu_args(spec, run_dir), stdout=log, stderr=subprocess.STDOUT)
         stop = []
@@ -318,6 +329,7 @@ def run(vm):
         code = process.wait()
         return {"ok": True, "exit_status": code}, (code if code >= 0 else 128 - code)
     finally:
+        stop_process(bus)
         stop_process(tpm)
 
 
