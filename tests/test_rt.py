@@ -31,7 +31,8 @@ BASE = {
 class QemuArgsTest(unittest.TestCase):
     def test_neptune(self):
         args = rt.qemu_args(copy.deepcopy(BASE), RUN)
-        self.assertIn("virtio-vga-gl,blob=true,venus=on,neptune=true,hostmem=4096M,event_idx=on", args)
+        self.assertIn("virtio-vga-gl,blob=true,venus=on,neptune=true,hostmem=4096M,event_idx=on,"
+                      "xres=1920,yres=1080,refresh_rate=60000", args)
         self.assertIn("egl-headless,rendernode=/dev/dri/renderD128", args)
         self.assertIn(f"unix=on,addr={RUN}/spice.sock,gl=off,disable-ticketing=on", args)
         self.assertIn(f"unix:{RUN}/qmp.sock,server=on,wait=off", args)
@@ -51,7 +52,7 @@ class QemuArgsTest(unittest.TestCase):
         spec["graphics"] = {"mode": "basic"}
         spec["extra_args"] = []
         args = rt.qemu_args(spec, RUN)
-        self.assertIn("virtio-vga", args)
+        self.assertIn("virtio-vga,xres=1920,yres=1080,refresh_rate=60000", args)
         self.assertFalse(any("virtio-vga-gl" in arg for arg in args))
         self.assertIn("none", args[args.index("-display") + 1:][:1])
         self.assertIn("if=pflash,format=raw,readonly=on,"

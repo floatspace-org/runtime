@@ -118,6 +118,10 @@ def validate(spec):
     mode = graphics.get("mode", "basic")
     if mode not in ("basic", "neptune"):
         raise Fail("invalid_spec", f"unsupported graphics mode: {mode!r}")
+    for key, low, high in (("width", 640, 7680), ("height", 480, 4320), ("refresh_hz", 24, 360)):
+        value = graphics.get(key, low)
+        if type(value) is not int or not low <= value <= high:
+            raise Fail("invalid_spec", f"graphics.{key} must be an integer in {low}..{high}")
     if mode == "neptune":
         hostmem = graphics.get("hostmem_mib", 4096)
         if type(hostmem) is not int or hostmem <= 0:
@@ -164,13 +168,17 @@ def qemu_args(spec: dict, run_dir: str) -> list[str]:
             device += ",bootindex=1"
         args += ["-device", device]
     graphics = spec.get("graphics") or {}
+    edid = f"xres={graphics.get('width', 1920)},yres={graphics.get('height', 1080)}"
+    edid += f",refresh_rate={graphics.get('refresh_hz', 60) * 1000}"
     if graphics.get("mode", "basic") == "neptune":
         args += ["-device", "virtio-vga-gl,blob=true,venus=on,neptune=true,"
-                             f"hostmem={graphics.get('hostmem_mib', 4096)}M,event_idx=on",
+                             f"hostmem={graphics.get('hostmem_mib', 4096)}M,event_idx=on,{edid}",
                  "-display", f"egl-headless,rendernode={graphics.get('render_node', '/dev/dri/renderD128')}"]
     else:
-        args += ["-device", "virtio-vga", "-display", "none"]
+        args += ["-device", f"virtio-vga,{edid}", "-display", "none"]
     args += ["-spice", f"unix=on,addr={run_dir}/spice.sock,gl=off,disable-ticketing=on",
+             "-device", "virtio-serial-pci", "-chardev", "spicevmc,id=vdagent,name=vdagent",
+             "-device", "virtserialport,chardev=vdagent,name=com.redhat.spice.0",
              "-device", "qemu-xhci", "-device", "usb-kbd", "-device", "usb-tablet"]
     network = spec.get("network") or {}
     args += ["-netdev", "user,id=net0",
@@ -235,6 +243,7 @@ def run(vm):
     spec = load_spec(vm)
     validate(spec)
     run_dir = RUN
+    os.environ.setdefault("XDG_CACHE_HOME", "/vm/cache")
     os.makedirs(run_dir, exist_ok=True)
     os.makedirs("/vm/logs", exist_ok=True)
     secure = bool((spec.get("firmware") or {}).get("secure_boot"))
