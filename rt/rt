@@ -248,6 +248,20 @@ def wait_socket(path, process, timeout=10):
     raise Fail("tpm", "swtpm failed to create its socket")
 
 
+def performance_cpus():
+    """P-cores on hybrid Intel CPUs (latency-sensitive render/vCPU threads suffer on E-cores)."""
+    try:
+        with open("/sys/devices/cpu_core/cpus", encoding="utf-8") as handle:
+            ranges = handle.read().strip()
+    except OSError:
+        return None
+    cpus = set()
+    for part in ranges.split(","):
+        low, _, high = part.partition("-")
+        cpus.update(range(int(low), int(high or low) + 1))
+    return cpus & os.sched_getaffinity(0) or None
+
+
 def run(vm):
     spec = load_spec(vm)
     validate(spec)
@@ -257,6 +271,8 @@ def run(vm):
     # Guest-shared (dmabuf) images cannot be relocated; defrag only spams errors and stalls.
     os.environ.setdefault("DXVK_CONFIG", "dxvk.enableMemoryDefrag = False")
     os.makedirs("/vm/cache/vkd3d", exist_ok=True)
+    if cpus := performance_cpus():
+        os.sched_setaffinity(0, cpus)
     os.makedirs(run_dir, exist_ok=True)
     os.makedirs("/vm/logs", exist_ok=True)
     secure = bool((spec.get("firmware") or {}).get("secure_boot"))
