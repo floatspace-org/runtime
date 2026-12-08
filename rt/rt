@@ -172,11 +172,16 @@ def qemu_args(spec: dict, run_dir: str) -> list[str]:
     edid += f",refresh_rate={graphics.get('refresh_hz', 60) * 1000}"
     if graphics.get("mode", "basic") == "neptune":
         args += ["-device", "virtio-vga-gl,blob=true,venus=on,neptune=true,"
-                             f"hostmem={graphics.get('hostmem_mib', 4096)}M,event_idx=on,{edid}",
-                 "-display", f"egl-headless,rendernode={graphics.get('render_node', '/dev/dri/renderD128')}"]
+                             f"hostmem={graphics.get('hostmem_mib', 4096)}M,event_idx=on,{edid}"]
+        # SPICE GL hands guest dmabufs to the local client (needs patches/qemu/0001).
+        gl = f"gl=on,rendernode={graphics.get('render_node', '/dev/dri/renderD128')}"
     else:
-        args += ["-device", f"virtio-vga,{edid}", "-display", "none"]
-    args += ["-spice", f"unix=on,addr={run_dir}/spice.sock,gl=off,disable-ticketing=on",
+        args += ["-device", f"virtio-vga,{edid}"]
+        gl = "gl=off"
+    # Local unix socket: compression and lossy video streaming only add latency and CPU.
+    args += ["-display", "none",
+             "-spice", f"unix=on,addr={run_dir}/spice.sock,{gl},disable-ticketing=on,"
+                       "image-compression=off,streaming-video=off,playback-compression=off",
              "-device", "virtio-serial-pci", "-chardev", "spicevmc,id=vdagent,name=vdagent",
              "-device", "virtserialport,chardev=vdagent,name=com.redhat.spice.0",
              "-device", "qemu-xhci", "-device", "usb-kbd", "-device", "usb-tablet"]

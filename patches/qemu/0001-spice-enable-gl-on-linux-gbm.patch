@@ -1,0 +1,32 @@
+From 9b3dec2af3396e8cd7ee7b9aee3fc080f1bde80f Mon Sep 17 00:00:00 2001
+From: winfloat contributors <noreply@winfloat.invalid>
+Date: Tue, 8 Dec 2026 20:36:19 +0100
+Subject: [PATCH] ui/spice: enable GL on Linux GBM
+
+qemu_spice_display_early_init() initialised EGL for the GBM case but never
+recorded the result: spice_opengl stayed DISPLAY_GL_MODE_OFF, so the SPICE
+console never got a display GL context and the dmabuf scanout path was dead.
+spice_gl_ctx was also NULL, so the GL calls in the refresh/update/switch
+handlers ran without a current context.
+
+Set spice_opengl to DISPLAY_GL_MODE_ON and use the render node context.
+---
+ ui/spice-display.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/ui/spice-display.c b/ui/spice-display.c
+index 64271df728..44eda9a6e8 100644
+--- a/ui/spice-display.c
++++ b/ui/spice-display.c
+@@ -1763,6 +1763,8 @@ void qemu_spice_display_early_init(void)
+         } else {
+ #if defined(CONFIG_GBM)
+             egl_init(qemu_opt_get(opts, "rendernode"), DISPLAY_GL_MODE_ON, &error_fatal);
++            spice_gl_ctx = qemu_egl_rn_ctx;
++            spice_opengl = DISPLAY_GL_MODE_ON;
+ #elif defined(CONFIG_EGL)
+             if (qemu_egl_init_dpy_cocoa(DISPLAY_GL_MODE_ES)) {
+                 error_report("SPICE GL failed to initialize ANGLE display");
+-- 
+2.56.1
+

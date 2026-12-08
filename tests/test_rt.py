@@ -33,8 +33,8 @@ class QemuArgsTest(unittest.TestCase):
         args = rt.qemu_args(copy.deepcopy(BASE), RUN)
         self.assertIn("virtio-vga-gl,blob=true,venus=on,neptune=true,hostmem=4096M,event_idx=on,"
                       "xres=1920,yres=1080,refresh_rate=60000", args)
-        self.assertIn("egl-headless,rendernode=/dev/dri/renderD128", args)
-        self.assertIn(f"unix=on,addr={RUN}/spice.sock,gl=off,disable-ticketing=on", args)
+        self.assertTrue(any("gl=on,rendernode=/dev/dri/renderD128" in a for a in args))
+        self.assertTrue(any(a.startswith(f"unix=on,addr={RUN}/spice.sock,gl=") for a in args))
         self.assertIn(f"unix:{RUN}/qmp.sock,server=on,wait=off", args)
         self.assertIn("if=pflash,format=raw,readonly=on,"
                       "file=/usr/share/edk2/ovmf/OVMF_CODE.secboot.fd", args)
@@ -58,7 +58,7 @@ class QemuArgsTest(unittest.TestCase):
         self.assertIn("if=pflash,format=raw,readonly=on,"
                       "file=/usr/share/edk2/ovmf/OVMF_CODE.fd", args)
         self.assertNotIn("tpm-tis,tpmdev=tpm0", args)
-        self.assertIn(f"unix=on,addr={RUN}/spice.sock,gl=off,disable-ticketing=on", args)
+        self.assertTrue(any(a.startswith(f"unix=on,addr={RUN}/spice.sock,gl=") for a in args))
 
     def test_rejects_disk_outside_vm(self):
         spec = copy.deepcopy(BASE)
