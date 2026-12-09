@@ -53,6 +53,10 @@ class QemuArgsTest(unittest.TestCase):
         spec["extra_args"] = []
         args = rt.qemu_args(spec, RUN)
         self.assertIn("virtio-vga,xres=1920,yres=1080,refresh_rate=60000", args)
+        spec["graphics"] = {"mode": "basic", "refresh_hz": 164.833}  # fractional: match the host panel exactly
+        rt.validate(spec)
+        self.assertIn("virtio-vga,xres=1920,yres=1080,refresh_rate=164833", rt.qemu_args(spec, RUN))
+        spec["graphics"] = {"mode": "basic"}
         self.assertFalse(any("virtio-vga-gl" in arg for arg in args))
         self.assertIn("none", args[args.index("-display") + 1:][:1])
         self.assertIn("if=pflash,format=raw,readonly=on,"

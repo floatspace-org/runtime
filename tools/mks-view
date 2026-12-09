@@ -16,7 +16,9 @@ if not os.environ.get("MKS_NEW"):
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Mks", "1")
-from gi.repository import GLib, Gio, Gtk, Mks  # noqa: E402
+gi.require_version("Gdk", "4.0")
+gi.require_version("Graphene", "1.0")
+from gi.repository import Gdk, GLib, Gio, Graphene, Gtk, Mks  # noqa: E402
 
 flags = (Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT
          | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION)
@@ -31,6 +33,43 @@ def paintable(widget):
         if p := paintable(child):
             return p
         child = child.get_next_sibling()
+
+
+def picture(widget):
+    """libmks' MksDisplayPicture widget below `widget`, or None."""
+    if type(widget).__name__ == "MksDisplayPicture":
+        return widget
+    child = widget.get_first_child()
+    while child:
+        if p := picture(child):
+            return p
+        child = child.get_next_sibling()
+
+
+def forward_motion_history(pic, stats):
+    """GTK merges pointer motion into one event per frame and libmks forwards only that position, so the guest gets
+    ~165 positions/s whose timing drifts against its own vblank: some guest frames see no new position, the next two
+    (uneven window movement). Send the merged positions too (1000 Hz mice), so every guest frame gets a fresh one."""
+    def on_event(ctrl, ev):
+        if ev.get_event_type() != Gdk.EventType.MOTION_NOTIFY:
+            return False
+        mouse, image = pic.props.mouse, pic.props.paintable
+        if mouse is None or image is None or not mouse.get_is_absolute():
+            return False
+        native = pic.get_native()
+        tx, ty = native.get_surface_transform()
+        w, h = pic.get_width(), pic.get_height()
+        gw, gh = image.get_intrinsic_width(), image.get_intrinsic_height()
+        for tc in ev.get_history() or []:  # same mapping as mks_display_picture_event_get_guest_position()
+            pt = Graphene.Point(); pt.init(tc.axes[Gdk.AxisUse.X] - tx, tc.axes[Gdk.AxisUse.Y] - ty)
+            ok, pt = native.compute_point(pic, pt)
+            if ok and w and h:
+                mouse.move_to(min(max(int(pt.x) * gw // w, 0), gw), min(max(int(pt.y) * gh // h, 0), gh), None, None)
+                stats["hist"] = stats.get("hist", 0) + 1
+        return False  # libmks still handles the event itself (the newest position)
+    ctrl = Gtk.EventControllerLegacy(propagation_phase=Gtk.PropagationPhase.CAPTURE)
+    ctrl.connect("event", on_event)
+    pic.add_controller(ctrl)
 
 
 def probe(widget):
@@ -55,7 +94,8 @@ def activate(app):
     else:
         screen = Mks.Session.new_for_connection_sync(conn).ref_screen()
     delay = os.environ.get("MKS_VIEW_PROBE")  # N: print the guest image size after N s (0x0 = black)
-    display = Mks.Display(screen=screen, auto_resize=not (delay or os.environ.get("MKS_VIEW_SNAPSHOT")))
+    # Auto-resize is opt-in: the guest driver can hang on mode changes (recover with Win+Ctrl+Shift+B in the guest)
+    display = Mks.Display(screen=screen, auto_resize=bool(os.environ.get("MKS_VIEW_RESIZE")) and not delay)
     child = display
     if os.environ.get("MKS_VIEW_KEEPALIVE"):
         # Commit real damage every frame (a 1x1 px corner that flips by 1/255): with VRR the panel otherwise waits
@@ -71,6 +111,13 @@ def activate(app):
     window = Gtk.ApplicationWindow(application=app, title="winfloat", child=child,
                                    default_width=1600, default_height=900)
     window.present()
+    motion = {}
+    if not os.environ.get("MKS_VIEW_NO_HISTORY"):
+        def hook_history():
+            if pic := picture(display):
+                forward_motion_history(pic, motion); return False
+            return True
+        GLib.timeout_add(100, hook_history)
     if os.environ.get("MKS_VIEW_FULLSCREEN"):
         window.fullscreen()
     if shot := os.environ.get("MKS_VIEW_SNAPSHOT"):  # save one guest frame as PNG and quit (no resize)
@@ -83,13 +130,16 @@ def activate(app):
             print(f"snapshot {w}x{h} -> {shot}", flush=True); app.quit()
         GLib.timeout_add_seconds(2, save)
     if os.environ.get("MKS_VIEW_FPS"):  # per second: frame-clock cycles, guest frames received, new frames shown
-        st = {"sec": 0, "cyc": 0, "got": 0, "shown": 0, "dirty": False, "last": 0, "worst": 0, "p0": 0, "pmax": 0, "cgap": 0, "ct": 0}
+        st = {"rep": 0, "skip": 0, "inbox": 0, "sec": 0, "cyc": 0, "got": 0, "shown": 0, "dirty": False, "last": 0, "worst": 0, "p0": 0, "pmax": 0, "cgap": 0, "ct": 0}
         def before(clock): st["p0"] = GLib.get_monotonic_time()
         def after(clock): st["pmax"] = max(st["pmax"], GLib.get_monotonic_time() - st["p0"])
         def got(*_):
-            st["got"] += 1; st["dirty"] = True
+            st["got"] += 1; st["dirty"] = True; st["inbox"] += 1
         def tick(widget, clock):
             t = GLib.get_monotonic_time(); st["cyc"] += 1
+            frames = st["inbox"] // 2; st["inbox"] %= 2  # 2 invalidations (scanout + update) per guest frame
+            if st["got"] > 30:  # only while the guest is producing frames
+                st["rep"] += frames == 0; st["skip"] += max(0, frames - 1)
             if st["ct"]: st["cgap"] = max(st["cgap"], t - st["ct"])
             st["ct"] = t
             if not st.get("clk"):
@@ -99,8 +149,9 @@ def activate(app):
                 st["shown"] += 1; st["dirty"] = False; st["last"] = t
             if t // 1000000 != st["sec"]:
                 print(f"cycles {st['cyc']:4} received {st['got']:4} shown {st['shown']:4} worst-gap {st['worst'] / 1000:6.1f} ms"
-                      f"  max-cycle-gap {st['cgap'] / 1000:5.1f} ms  max-paint {st['pmax'] / 1000:5.2f} ms", flush=True)
-                st.update(sec=t // 1000000, cyc=0, got=0, shown=0, worst=0, cgap=0, pmax=0)
+                      f"  max-cycle-gap {st['cgap'] / 1000:5.1f} ms  max-paint {st['pmax'] / 1000:5.2f} ms"
+                      f"  repeats {st['rep']:3} skips {st['skip']:3}  history-moves {motion.pop('hist', 0):4}", flush=True)
+                st.update(sec=t // 1000000, cyc=0, got=0, shown=0, worst=0, cgap=0, pmax=0, rep=0, skip=0)
             if os.environ.get("MKS_VIEW_FORCE"):  # commit every cycle (keeps VRR panels at full rate)
                 widget.queue_draw()
             if (p := paintable(display)) and not st.get("hooked"):

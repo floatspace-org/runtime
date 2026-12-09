@@ -122,8 +122,10 @@ def validate(spec):
         raise Fail("invalid_spec", f"unsupported graphics mode: {mode!r}")
     for key, low, high in (("width", 640, 7680), ("height", 480, 4320), ("refresh_hz", 24, 360)):
         value = graphics.get(key, low)
-        if type(value) is not int or not low <= value <= high:
-            raise Fail("invalid_spec", f"graphics.{key} must be an integer in {low}..{high}")
+        # refresh_hz may be fractional (e.g. 164.833): matching the host panel exactly avoids frame drops/repeats
+        ok = type(value) is int or (key == "refresh_hz" and type(value) is float)
+        if not ok or not low <= value <= high:
+            raise Fail("invalid_spec", f"graphics.{key} must be a number in {low}..{high}")
     if mode == "neptune":
         hostmem = graphics.get("hostmem_mib", 4096)
         if type(hostmem) is not int or hostmem <= 0:
@@ -175,7 +177,7 @@ def qemu_args(spec: dict, run_dir: str) -> list[str]:
         args += ["-device", device]
     graphics = spec.get("graphics") or {}
     edid = f"xres={graphics.get('width', 1920)},yres={graphics.get('height', 1080)}"
-    edid += f",refresh_rate={graphics.get('refresh_hz', 60) * 1000}"
+    edid += f",refresh_rate={round(graphics.get('refresh_hz', 60) * 1000)}"
     if graphics.get("mode", "basic") == "neptune":
         args += ["-device", "virtio-vga-gl,blob=true,venus=on,neptune=true,"
                              f"hostmem={graphics.get('hostmem_mib', 4096)}M,event_idx=on,{edid}"]
