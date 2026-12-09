@@ -38,6 +38,18 @@ def activate(app):
     window = Gtk.ApplicationWindow(application=app, title="winfloat", child=display,
                                    default_width=1600, default_height=900)
     window.present()
+    if os.environ.get("MKS_VIEW_FPS"):  # per second: frames drawn, worst interval, intervals > 1.5 vblanks
+        st = {"last": 0, "sec": 0, "n": 0, "worst": 0, "miss": 0}
+        def tick(widget, clock):
+            t = clock.get_frame_time()
+            if st["last"]:
+                d = t - st["last"]; st["worst"] = max(st["worst"], d); st["miss"] += d > 9100
+            st["last"] = t; st["n"] += 1
+            if t // 1000000 != st["sec"]:
+                print(f"fps {st['n']:4} worst {st['worst'] / 1000:6.1f} ms  missed {st['miss']}", flush=True)
+                st.update(sec=t // 1000000, n=0, worst=0, miss=0)
+            return True
+        display.add_tick_callback(tick)
     if delay:
         GLib.timeout_add_seconds(int(delay), probe, display)
 

@@ -144,7 +144,9 @@ def qemu_args(spec: dict, run_dir: str) -> list[str]:
     code = "OVMF_CODE.secboot.fd" if secure else "OVMF_CODE.fd"
     args = [
         # Hyper-V enlightenments + Windows-friendly timers (as libvirt/virt-manager use for Windows).
-        QEMU, "-machine", "q35,accel=kvm,hpet=off", "-cpu", "host," + HYPERV,
+        # i8042=off: no PS/2 mouse, so the usb-tablet is the only pointer and the display's mouse is absolute
+        # from the first moment (viewers attached at boot otherwise stay relative and their motion is dropped).
+        QEMU, "-machine", "q35,accel=kvm,hpet=off,i8042=off,vmport=off", "-cpu", "host," + HYPERV,
         "-rtc", "base=localtime,driftfix=slew", "-global", "kvm-pit.lost_tick_policy=discard",
         "-smp", str(spec["cpus"]), "-m", str(spec["memory_mib"]),
         "-name", str(spec.get("name", "vm")).replace(",", ",,"),
@@ -191,7 +193,9 @@ def qemu_args(spec: dict, run_dir: str) -> list[str]:
         args += ["-display", "none",
                  "-spice", f"unix=on,addr={run_dir}/spice.sock,{gl},disable-ticketing=on,"
                            "image-compression=off,streaming-video=off,playback-compression=off"]
-    agent = "qemu-vdagent,id=vdagent,name=vdagent,clipboard=on" if dbus else "spicevmc,id=vdagent,name=vdagent"
+    # mouse=off: the agent mouse goes through a user-space service in the guest (~100 Hz, laggy); the
+    # usb-tablet below is polled every 1 ms by the guest's HID driver. Keep the agent for the clipboard.
+    agent = "qemu-vdagent,id=vdagent,name=vdagent,clipboard=on,mouse=off" if dbus else "spicevmc,id=vdagent,name=vdagent"
     args += ["-device", "virtio-serial-pci", "-chardev", agent,
              "-device", "virtserialport,chardev=vdagent,name=com.redhat.spice.0",
              "-device", "qemu-xhci", "-device", "usb-kbd", "-device", "usb-tablet"]
