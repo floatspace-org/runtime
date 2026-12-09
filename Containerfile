@@ -33,7 +33,9 @@ RUN git clone --filter=blob:none https://github.com/osy/dxvk.git /src/dxvk \
     && meson install -C /build/dxvk
 
 # vkd3d-proton: D3D12 host backend for the Neptune render server (native Linux build).
-RUN dnf install -y --setopt=install_weak_deps=False --setopt=tsflags=nodocs wine-devel \
+# widl only (build tool). wine-devel 11.23 from "updates" generates headers without the base Windows
+# types (IUnknown, LUID, D3D_FEATURE_LEVEL) -> vkd3d-proton fails; use the frozen release repo until fixed.
+RUN dnf install -y --setopt=install_weak_deps=False --setopt=tsflags=nodocs --repo=fedora wine-devel \
     && dnf clean all \
     && git clone --filter=blob:none https://github.com/osy/vkd3d-proton.git /src/vkd3d-proton \
     && git -C /src/vkd3d-proton checkout "$VKD3D_REV" \

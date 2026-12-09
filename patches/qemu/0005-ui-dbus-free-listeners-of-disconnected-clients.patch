@@ -1,0 +1,75 @@
+From 0a5934ab8316e62b61929ea18b09de6f904ffe78 Mon Sep 17 00:00:00 2001
+From: winfloat contributors <noreply@winfloat.invalid>
+Date: Wed, 9 Dec 2026 09:45:34 +0100
+Subject: [PATCH] ui/dbus: free listeners of disconnected clients
+
+A listener and its peer connection reference each other (the connection
+filter holds a ref on the listener), so a listener was never disposed when
+its client went away: it stayed registered and every frame sent a failing
+UpdateDMABUF to the dead connection until the VM restarted.
+
+Dispose the listener when its connection closes and remove the filter in
+dispose. Make dispose idempotent (it now runs on vanish and on finalize, and
+on the early-failure path the listener was never registered), and finish
+in-flight UpdateDMABUF calls on the call's own proxy, which dispose may
+already have cleared.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01A7tdbXPW25NGqCRehrc464
+---
+ ui/dbus-console.c  |  6 ++++++
+ ui/dbus-listener.c | 13 +++++++++++--
+ 2 files changed, 17 insertions(+), 2 deletions(-)
+
+diff --git a/ui/dbus-console.c b/ui/dbus-console.c
+index fe2cb6f..5888d17 100644
+--- a/ui/dbus-console.c
++++ b/ui/dbus-console.c
+@@ -178,6 +178,12 @@ listener_vanished_cb(DBusDisplayListener *listener)
+ 
+     trace_dbus_listener_vanished(name);
+ 
++    /*
++     * ddl and its connection reference each other (connection filter), so the
++     * listener is never finalized on its own: dispose it explicitly, otherwise it
++     * stays registered and keeps receiving display updates for a dead client.
++     */
++    g_object_run_dispose(G_OBJECT(listener));
+     g_ptr_array_remove_fast(ddc->listeners, listener);
+     qkbd_state_lift_all_keys(ddc->kbd);
+ }
+diff --git a/ui/dbus-listener.c b/ui/dbus-listener.c
+index ffc7d1e..9e408d7 100644
+--- a/ui/dbus-listener.c
++++ b/ui/dbus-listener.c
+@@ -219,8 +219,9 @@ static void dbus_update_gl_cb(GObject *source_object,
+     bool success;
+ 
+ #ifdef CONFIG_GBM
++    /* ddl->proxy may already be cleared if the listener vanished meanwhile */
+     success = qemu_dbus_display1_listener_call_update_dmabuf_finish(
+-        ddl->proxy, res, &err);
++        QEMU_DBUS_DISPLAY1_LISTENER(source_object), res, &err);
+ #endif
+ 
+ #ifdef WIN32
+@@ -878,7 +879,15 @@ dbus_display_listener_dispose(GObject *object)
+ {
+     DBusDisplayListener *ddl = DBUS_DISPLAY_LISTENER(object);
+ 
+-    unregister_displaychangelistener(&ddl->dcl);
++    /* dispose may run twice (explicitly on vanish, then on finalize) */
++    if (ddl->dcl.ds) {
++        unregister_displaychangelistener(&ddl->dcl);
++    }
++    if (ddl->conn && ddl->dbus_filter) {
++        /* The filter holds a reference on ddl: drop it to break the cycle. */
++        g_dbus_connection_remove_filter(ddl->conn, ddl->dbus_filter);
++        ddl->dbus_filter = 0;
++    }
+     g_clear_object(&ddl->conn);
+     g_clear_pointer(&ddl->bus_name, g_free);
+     g_clear_object(&ddl->proxy);
+-- 
+2.56.1
+
