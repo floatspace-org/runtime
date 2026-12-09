@@ -20,34 +20,60 @@ flags = (Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT
          | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION)
 
 
-def probe(widget):
+def paintable(widget):
+    """The guest image (MksDisplayPicture.paintable) below `widget`, or None."""
     if type(widget).__name__ == "MksDisplayPicture":
-        p = widget.props.paintable
-        print("probe:", p and (p.get_intrinsic_width(), p.get_intrinsic_height()), flush=True)
+        return widget.props.paintable
     child = widget.get_first_child()
     while child:
-        probe(child)
+        if p := paintable(child):
+            return p
         child = child.get_next_sibling()
+
+
+def probe(widget):
+    p = paintable(widget)
+    print("probe:", p and (p.get_intrinsic_width(), p.get_intrinsic_height()), flush=True)
 
 
 def activate(app):
     conn = Gio.DBusConnection.new_for_address_sync(f"unix:path={sys.argv[1]}/dbus.sock", flags)
     session = Mks.Session.new_for_connection_sync(conn)
     delay = os.environ.get("MKS_VIEW_PROBE")  # N: print the guest image size after N s (0x0 = black)
-    display = Mks.Display(screen=session.ref_screen(), auto_resize=not delay)
+    display = Mks.Display(screen=session.ref_screen(), auto_resize=not (delay or os.environ.get("MKS_VIEW_SNAPSHOT")))
     window = Gtk.ApplicationWindow(application=app, title="winfloat", child=display,
                                    default_width=1600, default_height=900)
     window.present()
-    if os.environ.get("MKS_VIEW_FPS"):  # per second: frames drawn, worst interval, intervals > 1.5 vblanks
-        st = {"last": 0, "sec": 0, "n": 0, "worst": 0, "miss": 0}
+    if shot := os.environ.get("MKS_VIEW_SNAPSHOT"):  # save one guest frame as PNG and quit (no resize)
+        def save():
+            p = paintable(display)
+            w, h = (p.get_intrinsic_width(), p.get_intrinsic_height()) if p else (0, 0)
+            if w and h:
+                snap = Gtk.Snapshot(); p.snapshot(snap, w, h)
+                tex = window.get_renderer().render_texture(snap.to_node(), None); tex.save_to_png(shot)
+            print(f"snapshot {w}x{h} -> {shot}", flush=True); app.quit()
+        GLib.timeout_add_seconds(2, save)
+    if os.environ.get("MKS_VIEW_FPS"):  # per second: frame-clock cycles, guest frames received, new frames shown
+        st = {"sec": 0, "cyc": 0, "got": 0, "shown": 0, "dirty": False, "last": 0, "worst": 0, "p0": 0, "pmax": 0, "cgap": 0, "ct": 0}
+        def before(clock): st["p0"] = GLib.get_monotonic_time()
+        def after(clock): st["pmax"] = max(st["pmax"], GLib.get_monotonic_time() - st["p0"])
+        def got(*_):
+            st["got"] += 1; st["dirty"] = True
         def tick(widget, clock):
-            t = clock.get_frame_time()
-            if st["last"]:
-                d = t - st["last"]; st["worst"] = max(st["worst"], d); st["miss"] += d > 9100
-            st["last"] = t; st["n"] += 1
+            t = GLib.get_monotonic_time(); st["cyc"] += 1
+            if st["ct"]: st["cgap"] = max(st["cgap"], t - st["ct"])
+            st["ct"] = t
+            if not st.get("clk"):
+                clock.connect("before-paint", before); clock.connect("after-paint", after); st["clk"] = True
+            if st["dirty"]:
+                if st["last"]: st["worst"] = max(st["worst"], t - st["last"])
+                st["shown"] += 1; st["dirty"] = False; st["last"] = t
             if t // 1000000 != st["sec"]:
-                print(f"fps {st['n']:4} worst {st['worst'] / 1000:6.1f} ms  missed {st['miss']}", flush=True)
-                st.update(sec=t // 1000000, n=0, worst=0, miss=0)
+                print(f"cycles {st['cyc']:4} received {st['got']:4} shown {st['shown']:4} worst-gap {st['worst'] / 1000:6.1f} ms"
+                      f"  max-cycle-gap {st['cgap'] / 1000:5.1f} ms  max-paint {st['pmax'] / 1000:5.2f} ms", flush=True)
+                st.update(sec=t // 1000000, cyc=0, got=0, shown=0, worst=0, cgap=0, pmax=0)
+            if (p := paintable(display)) and not st.get("hooked"):
+                p.connect("invalidate-contents", got); st["hooked"] = True
             return True
         display.add_tick_callback(tick)
     if delay:
