@@ -228,7 +228,12 @@ def qmp_powerdown(path):
     try:
         stream = sock.makefile("rwb")
         stream.readline()
-        for command in ({"execute": "qmp_capabilities"}, {"execute": "system_powerdown"}):
+        # Tap Shift first: an idle Windows (display off) ignores the power button (tested: 13 min idle)
+        wake = {"execute": "send-key", "arguments": {"keys": [{"type": "qcode", "data": "shift"}]}}
+        for command in ({"execute": "qmp_capabilities"}, wake, None, {"execute": "system_powerdown"}):
+            if command is None:
+                time.sleep(2)
+                continue
             stream.write(json.dumps(command).encode() + b"\n")
             stream.flush()
             stream.readline()
@@ -325,12 +330,12 @@ def run(vm):
         signal.signal(signal.SIGINT, on_signal)
         deadline = press = None
         while process.poll() is None:
-            # Windows treats the first ACPI power-button press after a long idle period as a wake-up
-            # (display off) and ignores it; repeat it every 10 s (a press during shutdown is ignored).
+            # An idle Windows can take over a minute to shut down (tested: 67 s); repeat the wake-up and
+            # press every 30 s and give up after 180 s (the container's stop timeout must be longer).
             if stop and (press is None or time.time() >= press):
                 qmp_powerdown(qmp_sock)
-                deadline = deadline or time.time() + 90
-                press = time.time() + 10
+                deadline = deadline or time.time() + 180
+                press = time.time() + 30
             if deadline is not None and time.time() >= deadline:
                 stop_process(process)
                 break
