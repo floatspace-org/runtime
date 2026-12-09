@@ -9,8 +9,10 @@ import sys
 
 import gi
 
-# libmks imports guest dmabufs through EGL; GTK's Vulkan renderer provides no EGL context.
-os.environ.setdefault("GSK_RENDERER", "gl")
+# libmks <= 0.1.x imports guest dmabufs through EGL, which GTK's Vulkan renderer cannot provide.
+# libmks >= 1.0 (MKS_NEW=1: GdkDmabufTexture + GtkGraphicsOffload) works with GTK's default renderer.
+if not os.environ.get("MKS_NEW"):
+    os.environ.setdefault("GSK_RENDERER", "gl")
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Mks", "1")
@@ -38,9 +40,18 @@ def probe(widget):
 
 def activate(app):
     conn = Gio.DBusConnection.new_for_address_sync(f"unix:path={sys.argv[1]}/dbus.sock", flags)
-    session = Mks.Session.new_for_connection_sync(conn)
+    if hasattr(Mks, "DBusTransport"):  # libmks >= 1.0
+        ctx = GLib.MainContext.default()
+        res = []
+        Mks.Session.new_async(Mks.DBusTransport.new(conn, "org.qemu"), None, lambda _o, r: res.append(r))
+        while not res:
+            ctx.iteration(True)
+        session = Mks.Session.new_finish(res[0])
+        screen = session.dup_primary_screen()
+    else:
+        screen = Mks.Session.new_for_connection_sync(conn).ref_screen()
     delay = os.environ.get("MKS_VIEW_PROBE")  # N: print the guest image size after N s (0x0 = black)
-    display = Mks.Display(screen=session.ref_screen(), auto_resize=not (delay or os.environ.get("MKS_VIEW_SNAPSHOT")))
+    display = Mks.Display(screen=screen, auto_resize=not (delay or os.environ.get("MKS_VIEW_SNAPSHOT")))
     window = Gtk.ApplicationWindow(application=app, title="winfloat", child=display,
                                    default_width=1600, default_height=900)
     window.present()
@@ -72,6 +83,8 @@ def activate(app):
                 print(f"cycles {st['cyc']:4} received {st['got']:4} shown {st['shown']:4} worst-gap {st['worst'] / 1000:6.1f} ms"
                       f"  max-cycle-gap {st['cgap'] / 1000:5.1f} ms  max-paint {st['pmax'] / 1000:5.2f} ms", flush=True)
                 st.update(sec=t // 1000000, cyc=0, got=0, shown=0, worst=0, cgap=0, pmax=0)
+            if os.environ.get("MKS_VIEW_FORCE"):  # commit every cycle (keeps VRR panels at full rate)
+                widget.queue_draw()
             if (p := paintable(display)) and not st.get("hooked"):
                 p.connect("invalidate-contents", got); st["hooked"] = True
             return True

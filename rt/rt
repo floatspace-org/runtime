@@ -321,12 +321,15 @@ def run(vm):
 
         signal.signal(signal.SIGTERM, on_signal)
         signal.signal(signal.SIGINT, on_signal)
-        deadline = None
+        deadline = press = None
         while process.poll() is None:
-            if stop and deadline is None:
+            # Windows treats the first ACPI power-button press after a long idle period as a wake-up
+            # (display off) and ignores it; repeat it every 10 s (a press during shutdown is ignored).
+            if stop and (press is None or time.time() >= press):
                 qmp_powerdown(qmp_sock)
-                deadline = time.time() + 90
-            elif deadline is not None and time.time() >= deadline:
+                deadline = deadline or time.time() + 90
+                press = time.time() + 10
+            if deadline is not None and time.time() >= deadline:
                 stop_process(process)
                 break
             time.sleep(0.2)
