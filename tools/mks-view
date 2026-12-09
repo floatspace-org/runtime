@@ -41,6 +41,10 @@ def probe(widget):
 def activate(app):
     conn = Gio.DBusConnection.new_for_address_sync(f"unix:path={sys.argv[1]}/dbus.sock", flags)
     if hasattr(Mks, "DBusTransport"):  # libmks >= 1.0
+        gi.require_version("Dex", "1")
+        from gi.repository import Dex
+        Dex.init()  # libdex types (futures/promises) must be registered before libmks uses them
+        Mks.init()
         ctx = GLib.MainContext.default()
         res = []
         Mks.Session.new_async(Mks.DBusTransport.new(conn, "org.qemu"), None, lambda _o, r: res.append(r))
@@ -52,9 +56,23 @@ def activate(app):
         screen = Mks.Session.new_for_connection_sync(conn).ref_screen()
     delay = os.environ.get("MKS_VIEW_PROBE")  # N: print the guest image size after N s (0x0 = black)
     display = Mks.Display(screen=screen, auto_resize=not (delay or os.environ.get("MKS_VIEW_SNAPSHOT")))
-    window = Gtk.ApplicationWindow(application=app, title="winfloat", child=display,
+    child = display
+    if os.environ.get("MKS_VIEW_KEEPALIVE"):
+        # Commit real damage every frame (a 1x1 px corner that flips by 1/255): with VRR the panel otherwise waits
+        # up to its max frame time whenever the guest frame lands just after a refresh opportunity.
+        dot = Gtk.DrawingArea(width_request=1, height_request=1, halign=Gtk.Align.END, valign=Gtk.Align.END,
+                              can_target=False)
+        flip = [0]
+        dot.set_draw_func(lambda a, cr, w, h: (cr.set_source_rgba(0, 0, 0, flip[0] / 255), cr.paint()))
+        def keepalive(widget, clock):
+            flip[0] ^= 1; widget.queue_draw(); return True
+        dot.add_tick_callback(keepalive)
+        child = Gtk.Overlay(child=display); child.add_overlay(dot)
+    window = Gtk.ApplicationWindow(application=app, title="winfloat", child=child,
                                    default_width=1600, default_height=900)
     window.present()
+    if os.environ.get("MKS_VIEW_FULLSCREEN"):
+        window.fullscreen()
     if shot := os.environ.get("MKS_VIEW_SNAPSHOT"):  # save one guest frame as PNG and quit (no resize)
         def save():
             p = paintable(display)
