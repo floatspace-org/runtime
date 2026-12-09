@@ -51,7 +51,8 @@ def forward_motion_history(pic, stats):
     ~165 positions/s whose timing drifts against its own vblank: some guest frames see no new position, the next two
     (uneven window movement). Send the merged positions too (1000 Hz mice), so every guest frame gets a fresh one."""
     def on_event(ctrl, ev):
-        if ev.get_event_type() != Gdk.EventType.MOTION_NOTIFY:
+        ev = ev or ctrl.get_current_event()  # PyGObject passes the GdkEvent argument as None
+        if ev is None or ev.get_event_type() != Gdk.EventType.MOTION_NOTIFY:
             return False
         mouse, image = pic.props.mouse, pic.props.paintable
         if mouse is None or image is None or not mouse.get_is_absolute():

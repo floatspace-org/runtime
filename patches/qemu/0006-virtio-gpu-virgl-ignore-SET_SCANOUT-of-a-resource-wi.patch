@@ -1,0 +1,43 @@
+From e901a8709452ca1efb07a68d0efedd86214e59ce Mon Sep 17 00:00:00 2001
+From: winfloat contributors <noreply@winfloat.invalid>
+Date: Wed, 9 Dec 2026 16:18:06 +0100
+Subject: [PATCH] virtio-gpu-virgl: ignore SET_SCANOUT of a resource without a
+ texture
+
+Windows' viogpu3d driver can issue a plain SET_SCANOUT for a blob resource
+(Neptune), which has no GL texture. dpy_gl_scanout_texture() with tex_id 0
+hits assert(tex_id) in ui/dbus and aborts the whole VM. Keep the current
+scanout instead; the guest follows up with SET_SCANOUT_BLOB.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01A7tdbXPW25NGqCRehrc464
+---
+ hw/display/virtio-gpu-virgl.c | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/hw/display/virtio-gpu-virgl.c b/hw/display/virtio-gpu-virgl.c
+index 964ea43..4984142 100644
+--- a/hw/display/virtio-gpu-virgl.c
++++ b/hw/display/virtio-gpu-virgl.c
+@@ -696,6 +696,18 @@ static void virgl_cmd_set_scanout(VirtIOGPU *g,
+             cmd->error = VIRTIO_GPU_RESP_ERR_INVALID_RESOURCE_ID;
+             return;
+         }
++        if (!info.tex_id && native.type == SCANOUT_TEXTURE_NATIVE_TYPE_NONE) {
++            /*
++             * Blob resources (e.g. Neptune's) have no GL texture to scan out
++             * through this path; the guest follows up with SET_SCANOUT_BLOB.
++             * Displays expect a texture (ui/dbus asserts and kills the VM),
++             * so keep showing the current scanout instead.
++             */
++            qemu_log_mask(LOG_GUEST_ERROR,
++                          "%s: resource %d has no texture, ignored\n",
++                          __func__, ss.resource_id);
++            return;
++        }
+         g->parent_obj.enable = 1;
+         qemu_console_resize(g->parent_obj.scanout[ss.scanout_id].con,
+                             ss.r.width, ss.r.height);
+-- 
+2.56.1
+
