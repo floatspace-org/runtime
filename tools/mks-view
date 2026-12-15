@@ -73,6 +73,28 @@ def forward_motion_history(pic, stats):
     pic.add_controller(ctrl)
 
 
+def release_keys_on_focus_loss(pic, window):
+    """A key pressed in the viewer and released after the focus moved (e.g. Super+… desktop shortcuts) stays down in
+    the guest (stuck Cmd/Ctrl: clicks, links and scrolling misbehave). Track pressed keys; release them on focus loss."""
+    down = set()
+    def on_event(ctrl, ev):
+        ev = ev or ctrl.get_current_event()
+        t = ev.get_event_type() if ev else None
+        if t in (Gdk.EventType.KEY_PRESS, Gdk.EventType.KEY_RELEASE):
+            k = Mks.Keyboard.translate(ev.get_keyval(), ev.get_keycode())
+            (down.add if t == Gdk.EventType.KEY_PRESS else down.discard)(k)
+        return False
+    def on_active(*_):
+        if not window.is_active() and (kbd := pic.props.keyboard):
+            for k in down:
+                kbd.release(k, None, None)
+            down.clear()
+    ctrl = Gtk.EventControllerLegacy(propagation_phase=Gtk.PropagationPhase.CAPTURE)
+    ctrl.connect("event", on_event)
+    pic.add_controller(ctrl)
+    window.connect("notify::is-active", on_active)
+
+
 def probe(widget):
     p = paintable(widget)
     print("probe:", p and (p.get_intrinsic_width(), p.get_intrinsic_height()), flush=True)
@@ -119,12 +141,14 @@ def activate(app):
                                    default_width=1600, default_height=900)
     window.present()
     motion = {}
-    if not os.environ.get("MKS_VIEW_NO_HISTORY"):
-        def hook_history():
-            if pic := picture(display):
-                forward_motion_history(pic, motion); return False
+    def hook_picture():
+        if not (pic := picture(display)):
             return True
-        GLib.timeout_add(100, hook_history)
+        release_keys_on_focus_loss(pic, window)
+        if not os.environ.get("MKS_VIEW_NO_HISTORY"):
+            forward_motion_history(pic, motion)
+        return False
+    GLib.timeout_add(100, hook_picture)
     if os.environ.get("MKS_VIEW_FULLSCREEN"):
         window.fullscreen()
     if shot := os.environ.get("MKS_VIEW_SNAPSHOT"):  # save one guest frame as PNG and quit (no resize)
