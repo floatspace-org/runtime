@@ -93,7 +93,13 @@ def activate(app):
         session = Mks.Session.new_finish(res[0])
         screen = session.dup_primary_screen()
     else:
-        screen = Mks.Session.new_for_connection_sync(conn).ref_screen()
+        # ref_screen() is the first screen in libmks' unordered list (on a multi-head device often an unused head):
+        # take head MKS_VIEW_HEAD, else the lowest-numbered one.
+        app.session = Mks.Session.new_for_connection_sync(conn)  # keep it alive: its device list dies with it
+        devices = app.session.get_devices()
+        screens = [d for d in (devices.get_item(i) for i in range(devices.get_n_items())) if isinstance(d, Mks.Screen)]
+        head = os.environ.get("MKS_VIEW_HEAD")
+        screen = min(screens, key=lambda s: s.get_number() if head is None else s.get_number() != int(head))
     delay = os.environ.get("MKS_VIEW_PROBE")  # N: print the guest image size after N s (0x0 = black)
     # Auto-resize is opt-in: the guest driver can hang on mode changes (recover with Win+Ctrl+Shift+B in the guest)
     display = Mks.Display(screen=screen, auto_resize=bool(os.environ.get("MKS_VIEW_RESIZE")) and not delay)
