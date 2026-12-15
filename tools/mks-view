@@ -4,6 +4,7 @@
 Usage: mks-view <run-dir>   (the host directory mounted at /run/rt; uses its dbus.sock)
 Needs host packages: python3-gobject, gtk4, libmks.
 """
+import math
 import os
 import sys
 
@@ -61,8 +62,16 @@ def forward_motion_history(pic, stats):
         tx, ty = native.get_surface_transform()
         w, h = pic.get_width(), pic.get_height()
         gw, gh = image.get_intrinsic_width(), image.get_intrinsic_height()
+        ok_now, ex, ey = ev.get_position()  # surface coordinates, as the history's axes
         for tc in ev.get_history() or []:  # same mapping as mks_display_picture_event_get_guest_position()
-            pt = Graphene.Point(); pt.init(tc.axes[Gdk.AxisUse.X] - tx, tc.axes[Gdk.AxisUse.Y] - ty)
+            # PyGObject's GdkTimeCoord.axes is unreliable: some entries come back as 0,0 or garbage (1e144). Forwarding
+            # those made dragged windows jump to the top-left corner for a frame. Keep only positions near this event's
+            # own (history spans one frame of motion).
+            x, y = tc.axes[Gdk.AxisUse.X], tc.axes[Gdk.AxisUse.Y]
+            if not (ok_now and math.isfinite(x) and math.isfinite(y) and abs(x - ex) < 200 and abs(y - ey) < 200):
+                stats["hist-bad"] = stats.get("hist-bad", 0) + 1
+                continue
+            pt = Graphene.Point(); pt.init(x - tx, y - ty)
             ok, pt = native.compute_point(pic, pt)
             if ok and w and h:
                 mouse.move_to(min(max(int(pt.x) * gw // w, 0), gw), min(max(int(pt.y) * gh // h, 0), gh), None, None)
@@ -181,7 +190,7 @@ def activate(app):
             if t // 1000000 != st["sec"]:
                 print(f"cycles {st['cyc']:4} received {st['got']:4} shown {st['shown']:4} worst-gap {st['worst'] / 1000:6.1f} ms"
                       f"  max-cycle-gap {st['cgap'] / 1000:5.1f} ms  max-paint {st['pmax'] / 1000:5.2f} ms"
-                      f"  repeats {st['rep']:3} skips {st['skip']:3}  history-moves {motion.pop('hist', 0):4}", flush=True)
+                      f"  repeats {st['rep']:3} skips {st['skip']:3}  history-moves {motion.pop('hist', 0):4} bad {motion.pop('hist-bad', 0):4}", flush=True)
                 st.update(sec=t // 1000000, cyc=0, got=0, shown=0, worst=0, cgap=0, pmax=0, rep=0, skip=0)
             if os.environ.get("MKS_VIEW_FORCE"):  # commit every cycle (keeps VRR panels at full rate)
                 widget.queue_draw()
