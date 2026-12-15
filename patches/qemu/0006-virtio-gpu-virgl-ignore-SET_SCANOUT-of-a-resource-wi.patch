@@ -1,5 +1,5 @@
 From e901a8709452ca1efb07a68d0efedd86214e59ce Mon Sep 17 00:00:00 2001
-From: winfloat contributors <noreply@winfloat.invalid>
+From: floatspace contributors <noreply@floatspace.invalid>
 Date: Wed, 9 Dec 2026 16:18:06 +0100
 Subject: [PATCH] virtio-gpu-virgl: ignore SET_SCANOUT of a resource without a
  texture

@@ -109,7 +109,7 @@ def activate(app):
             flip[0] ^= 1; widget.queue_draw(); return True
         dot.add_tick_callback(keepalive)
         child = Gtk.Overlay(child=display); child.add_overlay(dot)
-    window = Gtk.ApplicationWindow(application=app, title="winfloat", child=child,
+    window = Gtk.ApplicationWindow(application=app, title="floatspace", child=child,
                                    default_width=1600, default_height=900)
     window.present()
     motion = {}
@@ -163,7 +163,7 @@ def activate(app):
         GLib.timeout_add_seconds(int(delay), probe, display)
 
 
-app = Gtk.Application(application_id="io.github.winfloat.MksView",
+app = Gtk.Application(application_id="io.github.floatspace_org.MksView",
                       flags=Gio.ApplicationFlags.NON_UNIQUE)
 app.connect("activate", activate)
 app.run([sys.argv[0]])

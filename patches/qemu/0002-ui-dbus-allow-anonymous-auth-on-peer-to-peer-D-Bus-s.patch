@@ -1,5 +1,5 @@
 From 6b10dc4bee9f70e08e5278ba15bede95c66b7abd Mon Sep 17 00:00:00 2001
-From: winfloat contributors <noreply@winfloat.invalid>
+From: floatspace contributors <noreply@floatspace.invalid>
 Date: Tue, 8 Dec 2026 21:26:55 +0100
 Subject: [PATCH] ui/dbus: allow anonymous auth on peer-to-peer D-Bus sockets
  on all hosts

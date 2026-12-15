@@ -1,4 +1,4 @@
-# Winfloat runtime: QEMU + virglrenderer (Neptune) + DXVK-native on Fedora.
+# Floatspace runtime: QEMU + virglrenderer (Neptune) + DXVK-native on Fedora.
 ARG BASE_IMAGE=registry.fedoraproject.org/fedora@sha256:e47224dc2e5474e008d24ee460bd85cc94ff0c1d746504b9e55fa5de5c34767b
 FROM ${BASE_IMAGE} AS builder
 
@@ -71,8 +71,8 @@ RUN git clone --filter=blob:none https://github.com/utmapp/qemu.git /src/qemu \
 
 FROM ${BASE_IMAGE}
 
-ARG APP=winfloat
-ARG GH_ORG=winfloat-project
+ARG APP=floatspace
+ARG GH_ORG=floatspace-org
 ARG VERSION=0.1.0
 LABEL org.opencontainers.image.source="https://github.com/${GH_ORG}/runtime" \
       org.opencontainers.image.version="${VERSION}" \
